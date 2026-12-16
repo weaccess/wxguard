@@ -1,0 +1,5 @@
+extension=wxguard
+wxguard.master_key="change-this-dev-secret"
+wxguard.license_file="/absolute/path/to/licenses/out/wxguard.wxl"
+wxguard.public_key="/absolute/path/to/keys/ed25519_public.pem"
+wxguard.debug_allow_decode=0
