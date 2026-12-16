@@ -1,4 +1,4 @@
-# wxguard v0.3 skeleton
+# wxguard v0.3.4 (development)
 
 Prototype **encodeur + loader** pour scripts PHP protégés, dans l'esprit d'un produit à la SourceGuardian :
 - encodeur hors ligne `PHP -> PHP protégé`
@@ -191,3 +191,24 @@ var_dump(wxguard_decode_file('/absolute/path/to/protected/hello.php'));
 - cache binaire interne ;
 - anti-tamper et anti-patch loader ;
 - vérification plus fine des environnements.
+
+## Nouveautés v0.3.4
+
+Les liens symboliques rencontrés pendant le parcours sont ignorés (y compris les liens cassés et les boucles). Ils ne sont ni copiés ni suivis. Utiliser un répertoire de sortie distinct, hors du projet source.
+
+```bash
+./encoder/wxguard_encoder projet projet_protected secret --exclude=vendor --exclude=tests
+```
+
+Le fichier `.wxguardignore` à la racine du projet source accepte un motif par ligne, les lignes vides et les commentaires commençant par `#`. Exemple :
+
+```text
+.git/
+vendor/
+public/lib/PHPMailer/test/
+*.test.php
+```
+
+Les motifs sans `/` correspondent aux noms à tous les niveaux ; les autres aux chemins relatifs. Les jokers POSIX `fnmatch` sont pris en charge, sans négation ni sémantique gitignore complète. Les exclusions ne sont pas copiées dans la sortie. Les fichiers non-PHP restent ignorés.
+
+GitHub Actions compile les outils C et le loader pour PHP 8.2–8.5, teste le parcours et effectue un test simple de licence et d'exécution PHP. La compatibilité reste à confirmer par les résultats CI.
