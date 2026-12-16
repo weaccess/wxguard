@@ -1,4 +1,5 @@
 #include <dirent.h>
+#include <fnmatch.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
@@ -26,6 +27,8 @@ typedef struct wxg_stats_s {
     size_t php_files_encoded;
     size_t skipped_non_php;
     size_t errors;
+    size_t skipped_symlinks;
+    size_t skipped_excluded;
 } wxg_stats_t;
 
 static void write_be16(unsigned char *p, uint16_t v)
@@ -581,6 +584,49 @@ cleanup:
     return ok;
 }
 
+static char *patterns[1024];
+static size_t pattern_count;
+
+static int add_pattern(const char *p)
+{
+    size_t n = strlen(p);
+    while (n && p[n-1] == '/') n--;
+    if (!n || pattern_count == 1024) return 0;
+    patterns[pattern_count] = strndup(p, n);
+    if (!patterns[pattern_count]) return 0;
+    pattern_count++;
+    return 1;
+}
+
+static int excluded(const char *rel, const char *name)
+{
+    size_t i;
+    for (i = 0; i < pattern_count; i++) {
+        const char *p = patterns[i];
+        if (fnmatch(p, strchr(p, '/') ? rel : name, FNM_PATHNAME) == 0) return 1;
+    }
+    return 0;
+}
+
+static int load_ignore(const char *root)
+{
+    char path[PATH_MAX], *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    FILE *fp;
+    if (!join_path(path, sizeof(path), root, ".wxguardignore")) return 0;
+    fp = fopen(path, "r");
+    if (!fp) return errno == ENOENT;
+    while ((n = getline(&line, &cap, fp)) >= 0) {
+        while (n && (line[n-1] == '\n' || line[n-1] == '\r')) line[--n] = 0;
+        if (n && line[0] != '#' && !add_pattern(line)) { free(line); fclose(fp); return 0; }
+    }
+    free(line);
+    int ok = !ferror(fp);
+    fclose(fp);
+    return ok;
+}
+
 static int process_project_dir(const char *current_input_dir,
                                const char *output_root,
                                const char *relative_dir,
@@ -624,13 +670,22 @@ static int process_project_dir(const char *current_input_dir,
             continue;
         }
 
-        if (stat(child_input, &st) != 0) {
-            fprintf(stderr, "stat failed for %s: %s\n", child_input, strerror(errno));
+        if (excluded(child_rel, entry->d_name)) {
+            stats->skipped_excluded++;
+            continue;
+        }
+        if (lstat(child_input, &st) != 0) {
+            fprintf(stderr, "lstat failed for %s: %s\n", child_input, strerror(errno));
             stats->errors++;
             ok = 0;
             continue;
         }
 
+        if (S_ISLNK(st.st_mode)) {
+            fprintf(stdout, "symlink skipped: %s\n", child_input);
+            stats->skipped_symlinks++;
+            continue;
+        }
         if (S_ISDIR(st.st_mode)) {
             char out_dir[PATH_MAX];
             if (!join_path(out_dir, sizeof(out_dir), output_root, child_rel)) {
@@ -685,7 +740,7 @@ static void usage(const char *argv0)
     fprintf(stderr,
             "Usage:\n"
             "  %s <input.php> <output.php> <master-secret>\n"
-            "  %s <input-project-dir> <output-project-dir> <master-secret>\n\n"
+            "  %s <input-project-dir> <output-project-dir> <master-secret> [--exclude=PATTERN ...]\n\n"
             "Single-file mode encodes one .php file into one protected .php stub.\n"
             "Project mode walks directories recursively, preserves the tree in the output directory,\n"
             "and encodes only files ending with .php into protected .php stubs.\n",
@@ -697,12 +752,17 @@ int main(int argc, char **argv)
 {
     struct stat st;
 
-    if (argc != 4) {
+    if (argc < 4) {
         usage(argv[0]);
         return 1;
     }
 
-    if (stat(argv[1], &st) != 0) {
+    for (int i = 4; i < argc; i++) {
+        if (strncmp(argv[i], "--exclude=", 10) != 0 || !add_pattern(argv[i]+10)) {
+            usage(argv[0]); return 1;
+        }
+    }
+    if (lstat(argv[1], &st) != 0) {
         fprintf(stderr, "cannot access %s: %s\n", argv[1], strerror(errno));
         return 1;
     }
@@ -714,6 +774,7 @@ int main(int argc, char **argv)
         int ok;
 
         memset(&stats, 0, sizeof(stats));
+        if (!load_ignore(argv[1])) { fprintf(stderr, "cannot read .wxguardignore\n"); return 1; }
 
         if (!ensure_dir_recursive(argv[2])) {
             fprintf(stderr, "failed to create output root %s: %s\n", argv[2], strerror(errno));
@@ -742,6 +803,8 @@ int main(int argc, char **argv)
         fprintf(stdout, "files_scanned: %zu\n", stats.files_seen);
         fprintf(stdout, "php_files_encoded: %zu\n", stats.php_files_encoded);
         fprintf(stdout, "non_php_skipped: %zu\n", stats.skipped_non_php);
+        fprintf(stdout, "symlinks_skipped: %zu\n", stats.skipped_symlinks);
+        fprintf(stdout, "excluded_skipped: %zu\n", stats.skipped_excluded);
         fprintf(stdout, "errors: %zu\n", stats.errors);
         fprintf(stdout, "manifest: %s\n", manifest_path);
 

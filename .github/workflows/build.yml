@@ -1,0 +1,33 @@
+name: Build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+    container: php:${{ matrix.php }}-cli
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y libssl-dev $PHPIZE_DEPS
+      - run: |
+          cc -O2 -Wall -Wextra -o encoder/wxguard_encoder encoder/wxguard_encoder.c -lcrypto
+          cc -O2 -Wall -Wextra -o licenses/wxguard_license_tool licenses/wxguard_license_tool.c -lcrypto
+          bash tests/traversal.sh
+      - working-directory: loader
+        run: |
+          phpize
+          ./configure --enable-wxguard
+          make -j2
+          php -d extension="$PWD/modules/wxguard.so" --ri wxguard
+      - run: |
+          mkdir -p /tmp/wxguard-ci
+          openssl genpkey -algorithm ed25519 -out /tmp/wxguard-ci/private.pem
+          openssl pkey -in /tmp/wxguard-ci/private.pem -pubout -out /tmp/wxguard-ci/public.pem
+          licenses/wxguard_license_tool /tmp/wxguard-ci/test.wxl /tmp/wxguard-ci/private.pem CI '*' '*' 0 0
+          printf '<?php echo "WXGUARD_OK";\n' > /tmp/wxguard-ci/plain.php
+          encoder/wxguard_encoder /tmp/wxguard-ci/plain.php /tmp/wxguard-ci/protected.php ci-secret
+          php -d extension="$PWD/loader/modules/wxguard.so" -d wxguard.master_key=ci-secret -d wxguard.license_file=/tmp/wxguard-ci/test.wxl -d wxguard.public_key=/tmp/wxguard-ci/public.pem /tmp/wxguard-ci/protected.php | grep -Fx WXGUARD_OK
